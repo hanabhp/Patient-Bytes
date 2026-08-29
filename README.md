@@ -25,14 +25,18 @@ Agentic workflows spend a growing share of their traffic on staying correct, spe
 patient/emulator.py   discrete-event emulator, workload model, five policies
 scripts/run_all.py    five-policy comparison at the artifact operating point, ten seeds
 scripts/make_figs.py  emits TikZ data for Figures 3 and 4 from results.json
-tests/                property tests, budget safety, determinism, ordering
-results/results.json  the exact numbers in the camera-ready
+scripts/exp_budget.py exp_fairness.py  the camera-ready experiments, Findings 8 and 9
+scripts/make_paper_figs.py  regenerates the paper's figure data in figs/
+tests/                emulator and experiment tests
+results/              JSON outputs of the artifact runs
+paper/                camera-ready LaTeX source
 docs/figures.html     interactive figures, no build step, open in a browser
 ```
+`figs/cdf_data.tex` and `figs/sweep_data.tex` come from the original submission harness and are kept for provenance.
 
 ## Reproduce the paper
 ```bash
-python3 -m pytest tests/ -q     # 7 property tests
+python3 -m pytest tests/ -q     # 10 tests
 python3 scripts/run_all.py      # writes results/results.json, prints the table
 python3 scripts/make_figs.py    # writes figs/*.tex for the paper
 ```
@@ -41,17 +45,26 @@ Configuration is at the top of `scripts/run_all.py`. Primary operating point, 24
 ## The five policies
 `default` FIFO with round-robin placement. `jsq` FIFO with join-shortest-queue. `sodaa` our adaptation of the SODA adaptive-bitrate controller, smoothed pacing over class-agnostic buckets. `niyamas` SLO-style application-first admission. `patient` the paper's three rules, budget admission, dependency-first ordering where verification and retry rank first and speculation last, and least-loaded placement.
 
-## What the emulator is and is not
+## Emulator
 It replays SWE-bench-lite shaped workflow DAGs with token-scale byte costs under seed-controlled Poisson arrivals, so every cross-policy contrast is paired. It is not a live serving deployment, service time is byte-proportional at a single backend rate, which is why byte share and time share coincide here and will separate in a live system. The workload generator's distributions are documented in `patient/emulator.py` and are the honest place to disagree with us.
 
 ## Cite
-Pasandi, Arabzadeh, Pan, Xu, Darabi, Hosseini, Haddadi. Patient Bytes: A Reliability-Budgeted Scheduler for Agentic LLM Workflows. AgenticOS '26 at SOSP 2026.
+```bibtex
+@inproceedings{pasandi2026patientbytes,
+  author    = {Hannah B. Pasandi and Negar Arabzadeh and Melissa Pan and
+               Tianyin Xu and Sina Darabi and Mohammad Hosseini and Hamed Haddadi},
+  title     = {Patient Bytes: A Reliability-Budgeted Scheduler for Agentic {LLM} Workflows},
+  booktitle = {2nd Workshop on Operating Systems Design for AI Agents (AgenticOS '26),
+               co-located with SOSP 2026},
+  address   = {Prague, Czechia},
+  month     = sep,
+  year      = {2026},
+  note      = {Non-archival. Paper and artifact at https://github.com/hanabhp/patient-bytes}
+}
+```
 
-MIT License.
-
-## Repository layout
-
-`patient/emulator.py` holds the discrete-event emulator and the five policies; `scripts/` holds the runners (`run_all.py` for Table 1's comparison, `exp_budget.py` and `exp_fairness.py` for Findings 8 and 9, `make_paper_figs.py` for the paper's figure data); `tests/` covers the emulator and the experiment scripts; `results/` holds the JSON outputs; `paper/` holds the camera-ready LaTeX. The files `figs/cdf_data.tex` and `figs/sweep_data.tex` come from the original submission harness and are kept for provenance.
+## License
+MIT, see `LICENSE`.
 
 ## Camera-ready additions (August 2026)
 
