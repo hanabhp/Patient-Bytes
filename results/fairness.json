@@ -1,0 +1,54 @@
+{
+ "config": {
+  "seeds": 10,
+  "heavy": 12,
+  "light": 12,
+  "m": 4,
+  "load": 1.5,
+  "budget": 102381
+ },
+ "results": {
+  "default": {
+   "heavy": {
+    "rate": 80.0,
+    "rate_sd": 9.0,
+    "p95": 4.97,
+    "mean": 3.59
+   },
+   "light": {
+    "rate": 50.8,
+    "rate_sd": 25.0,
+    "p95": 2.72,
+    "mean": 1.59
+   }
+  },
+  "jsq": {
+   "heavy": {
+    "rate": 87.5,
+    "rate_sd": 10.6,
+    "p95": 3.82,
+    "mean": 2.73
+   },
+   "light": {
+    "rate": 74.2,
+    "rate_sd": 30.0,
+    "p95": 1.9,
+    "mean": 1.32
+   }
+  },
+  "patient": {
+   "heavy": {
+    "rate": 100.0,
+    "rate_sd": 0.0,
+    "p95": 2.85,
+    "mean": 1.91
+   },
+   "light": {
+    "rate": 90.0,
+    "rate_sd": 15.1,
+    "p95": 1.8,
+    "mean": 0.97
+   }
+  }
+ }
+}

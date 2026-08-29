@@ -1,0 +1,52 @@
+{
+ "config": {
+  "seeds": 10,
+  "k": 24,
+  "m": 4,
+  "load": 1.5
+ },
+ "rows": [
+  {
+   "recipe": "p50/20 pilots",
+   "budget": 79697,
+   "rate": 97.1,
+   "rate_sd": 3.4,
+   "time": 1.77
+  },
+  {
+   "recipe": "p60/20 pilots",
+   "budget": 88245,
+   "rate": 98.3,
+   "rate_sd": 2.2,
+   "time": 1.75
+  },
+  {
+   "recipe": "p75/20 pilots",
+   "budget": 102381,
+   "rate": 99.2,
+   "rate_sd": 1.8,
+   "time": 1.76
+  },
+  {
+   "recipe": "p90/20 pilots",
+   "budget": 122079,
+   "rate": 99.2,
+   "rate_sd": 1.8,
+   "time": 1.76
+  },
+  {
+   "recipe": "p75/5 pilots",
+   "budget": 99552,
+   "rate": 98.8,
+   "rate_sd": 2.0,
+   "time": 1.76
+  },
+  {
+   "recipe": "exact per-workflow",
+   "budget": -1,
+   "rate": 99.2,
+   "rate_sd": 1.8,
+   "time": 1.76
+  }
+ ]
+}

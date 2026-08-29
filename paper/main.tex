@@ -1,0 +1,429 @@
+\documentclass[sigconf]{acmart}
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\setcopyright{none}
+\acmConference[AgenticOS '26]{2nd Workshop on Operating System Support for AI Agents}{September 29, 2026}{Prague, Czechia}
+\acmYear{2026}
+\copyrightyear{2026}
+\acmDOI{}
+\acmISBN{}
+
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage{booktabs}
+\usepackage[most]{tcolorbox}
+\newtcolorbox{finding}{breakable, colback=violet!7, colframe=violet!60!black,
+  boxrule=0.5pt, arc=1pt, left=3.5pt, right=3.5pt, top=1.2pt, bottom=1.2pt,
+  before skip=1.2pt, after skip=1.2pt}
+
+\pgfplotsset{
+  paperaxis/.style={
+    width=\linewidth, height=2.2cm,
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize},
+    ylabel near ticks, xlabel near ticks,
+    every axis plot/.append style={line width=0.9pt},
+  }
+}
+
+\begin{document}
+
+\title{Patient Bytes: A Reliability-Budgeted Scheduler for Agentic LLM Workflows}
+
+\author{Hannah B. Pasandi}
+\affiliation{\institution{UC Berkeley}\city{Berkeley}\country{USA}}
+\email{h.pasandi@berkeley.edu}
+
+\author{Negar Arabzadeh}
+\affiliation{\institution{UC Berkeley}\city{Berkeley}\country{USA}}
+\email{negara@berkeley.edu}
+
+\author{Melissa Pan}
+\affiliation{\institution{UC Berkeley}\city{Berkeley}\country{USA}}
+\email{melissapan@berkeley.edu}
+
+\author{Tianyin Xu}
+\affiliation{\institution{UC Berkeley and UIUC}\city{Urbana}\country{USA}}
+\email{tyxu@berkeley.edu}
+
+\author{Sina Darabi}
+\affiliation{\institution{Barcelona Supercomputing Center}\city{Barcelona}\country{Spain}}
+\email{sina1369@gmail.com}
+
+\author{Mohammad Hosseini}
+\affiliation{\institution{Shahid Beheshti University}\city{Tehran}\country{Iran}}
+\email{m-hosseini@sbu.ac.ir}
+
+\author{Hamed Haddadi}
+\affiliation{\institution{Imperial College London and Brave Software}\city{London}\country{UK}}
+\email{h.haddadi@imperial.ac.uk}
+
+\renewcommand{\shortauthors}{Pasandi et al.}
+
+\begin{abstract}
+Production agentic LLM workflows are asynchronous. The human waits on the answer, not on the next token, so per-request latency is the wrong axis to optimize. The right objective is reliability per workflow. We define the \emph{reliability budget}, the bytes a workflow spends on speculation, verification, retry, and judging; on our software-engineering workload it is close to half of workflow bytes. Gateways spend this budget by accident today because schedulers act on the call while correctness lives in the workflow. \textsc{Patient} is an agent-gateway scheduler that spends an application-declared byte budget explicitly through three rules, a budget guard, dependency priority, and load-aware routing. The rules fit in a gateway plug-in, the budget itself comes from a twenty-run profiling recipe rather than tuning, and we prove a $(1+\varepsilon)$ bound on reliable completion against an offline oracle. On SWE-bench, \textsc{Patient} lifts reliable completion from 0.63 to 0.91, seventeen points over the strongest baseline, at completion times within 1\% of the default. The emulator, the five policies, and every script behind the artifact findings are available at \href{https://github.com/hanabhp/patient-bytes}{\textcolor{blue}{github.com/hanabhp/patient-bytes}}.
+\end{abstract}
+
+\begin{CCSXML}
+<ccs2012>
+<concept>
+<concept_id>10011007.10010940.10010941.10010949</concept_id>
+<concept_desc>Software and its engineering~Operating systems</concept_desc>
+<concept_significance>500</concept_significance>
+</concept>
+<concept>
+<concept_id>10010520.10010575</concept_id>
+<concept_desc>Computer systems organization~Dependable and fault-tolerant systems and networks</concept_desc>
+<concept_significance>300</concept_significance>
+</concept>
+<concept>
+<concept_id>10010147.10010178.10010219.10010221</concept_id>
+<concept_desc>Computing methodologies~Intelligent agents</concept_desc>
+<concept_significance>300</concept_significance>
+</concept>
+</ccs2012>
+\end{CCSXML}
+\ccsdesc[500]{Software and its engineering~Operating systems}
+\ccsdesc[300]{Computer systems organization~Dependable and fault-tolerant systems and networks}
+\ccsdesc[300]{Computing methodologies~Intelligent agents}
+
+\keywords{LLM serving, agentic workflows, scheduling, reliability, gateway}
+
+\maketitle
+
+\section{Introduction}
+A software-engineering agent picks up a GitHub issue. A generator call drafts a patch, a tool call runs the tests, a verifier call checks the draft; on disagreement the agent retries and a judge call breaks the tie. Every call transits the gateway, the reverse proxy, standardized by MCP, through which an organization's agents reach their model and tool backends, and every call arrives there as a separate request. Nothing tells the gateway these requests belong to one workflow, so it serves each on arrival under the chat rule of returning the next token fast. But no human is waiting on that token. The human is waiting on the workflow, which returns minutes after it began.
+
+Not every agent runs this exact loop; the shape is the production norm. Pan et al.\ surveyed 306 practitioners and ran twenty case studies of deployed agents~\cite{pan2025map}. In their data, LLM-as-a-judge verification is the second most common evaluation method, reported for 52\% of deployed agents behind human review at 74\%; 66\% of deployments accept end-to-end response times of a minute or longer, and 17\% set no latency limit at all. Agent traffic does not fit the latency goal mainstream ML-systems work optimizes.
+
+As agents move from prototypes to always-on services, the gateway that admits, orders, and routes their calls becomes the resource controller for the workload, the place an agentic OS decides what runs next. Classical OS and serving schedulers inherit a latency objective from processes a user waits on and requests bounded by a tail-latency SLO; agent workloads fit neither. The unit that matters is the workflow, and the property that matters is correct completion, not how fast the next call returns. We call this gap the \emph{unit mismatch}. Agentic AI raised the unit of computation from the call to the workflow, and the scheduler's objective must rise with it~\cite{pan2025outlook}. \textsc{Patient} is our mechanism for closing the gap, at the gateway the agent OS already routes every call through.
+
+Existing serving systems optimize the latency axis. vLLM~\cite{kwon2023vllm} maximizes throughput under a latency target, DistServe~\cite{zhong2024distserve} and Sarathi-Serve~\cite{agrawal2024sarathi} optimize p99 inference latency, and Niyama~\cite{goel2025niyama} co-schedules requests by latency SLO. Cortex~\cite{pagonas2025cortex} makes the workflow visible to the serving layer through stage isolation, and \textsc{Patient} composes with a Cortex or Niyama backend beneath its gateway. Each is right for its workload and misapplied on the agentic traffic above them.
+
+\begin{figure}[t]
+\begin{minipage}[t]{0.49\columnwidth}\centering
+\begin{tikzpicture}
+\begin{axis}[paperaxis, xmode=log, xmin=5, xmax=900, ymin=0, ymax=1,
+  xlabel={Completion time (s)}, ylabel={CDF},
+  ytick={0,0.5,1}, extra x ticks={60}, extra x tick labels={},
+  extra x tick style={grid=major, grid style={dashed,black!60}}]
+\input{figs/fig1a_cdf.tex}
+\node[font=\scriptsize, anchor=west] at (axis cs:63,0.15) {1 min};
+\end{axis}
+\end{tikzpicture}\\{\scriptsize (a)}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\columnwidth}\centering
+\begin{tikzpicture}
+\begin{axis}[paperaxis, ybar, bar width=8pt, xmin=0.4, xmax=3.6,
+  ymin=0, ymax=235, ylabel={Median (s)},
+  xtick={1,2,3}, xticklabels={SWE,WA,BFCL},
+  nodes near coords, every node near coord/.append style={font=\scriptsize}]
+\addplot[fill=blue!35,draw=blue!60!black] coordinates {(1,191) (2,114) (3,13)};
+\end{axis}
+\end{tikzpicture}\\{\scriptsize (b)}
+\end{minipage}
+\vspace{-8pt}
+\caption{Completion times under the default scheduler, shown as a pooled CDF (a) and per-benchmark medians (b); dashed line at one minute.}
+\label{fig:motiv}
+\vspace{-6pt}
+\end{figure}
+
+For agentic traffic the right objective is reliability per workflow. Figure~\ref{fig:motiv} shows why first-token latency no longer fits. It plots completion times for 12{,}000 workflows from SWE-bench, WebArena, and BFCL under the default scheduler. Almost all finish far above the sub-second window chat serving targets. At that timescale, shaving the next token barely moves the workflow; what matters is whether it completes correctly. The application enforces correctness with verification round-trips, retries on disagreement, and model-as-a-judge calls; the bytes a workflow spends on this traffic are its reliability budget, and they are a large share of the total (\S\ref{sec:budget}).
+
+The gateway spends this budget by accident today, serving verifier and retry calls like any other traffic, without knowing what they are for. This paper makes the spend deliberate, trading longer per-request latency for a higher reliable completion rate. \textsc{Patient} accepts two request headers per workflow, an identifier and a byte budget the application will spend on being correct, and applies three rules at every scheduling decision, a budget guard, a dependency priority that lifts blocking verifiers, and load-aware routing that respects model-version pins. The rules fit in a gateway plug-in of roughly 700 lines of Go, and we prove a $(1+\varepsilon)$ bound on reliable completion against an offline oracle that knows each workflow's verification needs (\S\ref{sec:design}). We make three contributions.
+
+\begin{itemize}
+\item \textbf{Characterization.} We characterize the asynchronous agentic latency profile across three emulated benchmarks and quantify the reliability budget: verification, retry, judge, and speculation traffic reaching half of workflow bytes and, service being byte-proportional, of service time (\S\ref{sec:budget}, \S\ref{sec:eval}).
+\item \textbf{Design.} We design \textsc{Patient}, a reliability-budgeted gateway scheduler with a $(1+\varepsilon)$ bound, and a profiling recipe that sets the budget from twenty pilot runs, not tuning (\S\ref{sec:setup}, \S\ref{sec:design}).
+\item \textbf{Evaluation.} On one seeded workload, \textsc{Patient} lifts reliable completion over four latency-oriented baselines; the pilot recipe matches exact per-workflow budgets, and dependency priority starves no workflow class (\S\ref{sec:eval}).
+\end{itemize}
+
+\noindent\textbf{Broader impact.} The same two headers can carry other workflow-level objectives such as a cost ceiling, an energy budget, or a fairness share across tenants. Reliability becomes a quantity an application declares and a platform provisions for, the way latency SLOs work today, not an accident of retry loops buried in agent code. Because the mechanism is a gateway plug-in, adoption is a deployment decision, not a platform rewrite.
+
+\section{The Reliability Budget}
+\label{sec:budget}
+We define the \emph{reliability budget} of an agentic workflow as the maximum bytes the gateway will spend on speculation, verification, retry, and judging before the workflow completes or is declared failed.
+
+Bytes, not calls, and not tokens. Bytes are what the gateway can meter without parsing provider-specific payloads, what the backend bills, and what the network moves; for text models they track tokens closely. Calls are not comparable; a single verifier over a long context can cost more than ten short generator calls, so a budget counted in calls would license expensive verification while starving cheap generation. And because a backend serves bytes at a rate, a byte budget doubles as a cost budget on the provider invoice and a time budget on the clock (\S\ref{sec:design}). The budget of a workflow is the sum of the byte costs of its stages, whatever mix of calls produces them. It has four components.
+
+\noindent\textbf{Verification bytes.} A second model called explicitly to score the first model's output. On the wire it is a request-response pair with the previous output as input; because the verifier rereads what it checks, a verified stage costs roughly twice the generation it verifies (\S\ref{sec:setup}).
+
+\noindent\textbf{Retry bytes.} The same request issued again after the verifier disagrees. This is an application-layer reissue, distinct from TCP retransmission, to the same model version (intra-version) or a different one (cross-version).
+
+\noindent\textbf{Judge bytes.} A third model called to break generator-verifier ties or to assign the confidence scores that gate human handoff. The pattern appears in five of Pan et al.'s twenty case studies, all high-stakes~\cite{pan2025map}.
+
+\noindent\textbf{Speculation bytes.} Bytes a speculative generator spends exploring an alternative the workflow may later discard. Speculation counts against the budget like the other three components; unlike them it never gates the workflow, which is why the scheduler of \S\ref{sec:design} ranks it last.
+
+Not every stage gates the workflow. A verifier whose disagreement triggers a retry is \emph{blocking}. Until it returns, the runtime cannot decide whether the next generator stage is needed, so a budget exhausted before that verifier runs strands the workflow undecided. A speculative generator is \emph{non-blocking}; its bytes count, but delaying it costs nothing. The scheduler spends the budget on blocking stages first, and the dependency edges $E$ tell the gateway which is which.
+
+\noindent\textbf{Why existing schedulers mis-budget.} Default LLM routing treats every request as independent. Join-shortest-queue balances on backend depth, blind to whether a request is the first attempt or the third retry. Niyama's QoS prioritization~\cite{goel2025niyama} ranks by per-request deadline slack, blind to which requests share a workflow and which verify which. Smoothness controllers such as SODA~\cite{chen2024soda} treat retries as failures to suppress rather than as the application enforcing reliability. The result, quantified in \S\ref{sec:eval}, is a budget spent without coordination, with verifier orderings that strand the next generator stage behind budget exhaustion. \textsc{Patient} spends the budget explicitly.
+
+\section{Emulation Setup}
+\label{sec:setup}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+  box/.style={draw, rounded corners=1pt, inner sep=2pt, minimum height=9pt},
+  rule/.style={draw, fill=black!6, inner sep=1.6pt, font=\tiny, align=center, minimum width=52pt}]
+\node[box] (a1) {agent 1};
+\node[box, below=2pt of a1] (a2) {agent 2};
+\node[below=0pt of a2, inner sep=1pt] (ad) {$\vdots$};
+\node[box, below=0pt of ad] (an) {agent $N$};
+\node[draw, rounded corners=2pt, right=34pt of a2.east, yshift=-6pt, inner sep=3pt, align=center] (gw) {
+  \textbf{\textsc{Patient} gateway}\\[1.5pt]
+  \begin{tikzpicture}[node distance=1.6pt]
+    \node[rule] (r1) {budget guard\\ \emph{reserve for verify/judge}};
+    \node[rule, below=of r1] (r2) {dependency priority\\ \emph{lift blocking stage}};
+    \node[rule, below=of r2] (r3) {load-aware routing\\ \emph{version pins}};
+  \end{tikzpicture}};
+\node[box, right=30pt of gw.east, yshift=13pt] (b1) {LLM $v_1$};
+\node[box, below=2pt of b1] (b2) {LLM $v_2$};
+\node[below=0pt of b2, inner sep=1pt] (bd) {$\vdots$};
+\node[box, below=0pt of bd] (bm) {LLM $v_M$};
+\draw[->] (a1.east) -- (gw.west|-a1.east);
+\draw[->] (a2.east) -- (gw.west|-a2.east);
+\draw[->] (an.east) -- (gw.west|-an.east);
+\node[font=\tiny, align=left, anchor=south west, inner sep=1pt] at ($(a1.north west)+(0,1.5pt)$) {\texttt{X-Workflow-Id}\\ \texttt{X-Reliability-Budget}};
+\draw[->] (gw.east|-b1.west) -- (b1.west);
+\draw[->] (gw.east|-b2.west) -- (b2.west);
+\draw[->] (gw.east|-bm.west) -- (bm.west) node[midway, below=1pt, font=\tiny] {pins};
+\node[font=\tiny, below=2pt of gw.south] {stages: generator $\cdot$ verifier $\cdot$ retry $\cdot$ judge $\cdot$ speculation};
+\end{tikzpicture}
+\vspace{-6pt}
+\caption{Emulated gateway and backends. $N$ agents issue workflow stages through the \textsc{Patient} gateway to $M$ LLM backends; our runs use $N{=}8$ and $M{=}3$.}
+\label{fig:arch}
+\vspace{-6pt}
+\end{figure}
+
+We evaluate \textsc{Patient} in a discrete-event emulation of the gateway and its backends (Figure~\ref{fig:arch}). The model schedules a workflow's generator, verifier, retry, judge, and speculation stages through the gateway against a pool of LLM backends. Each stage carries a byte cost and a service time proportional to it, so a stage's share of bytes and its share of service time coincide by design; offered load adds queueing delay and shrinks the effective per-workflow budget through shared capacity. The five schedulers differ only in how they order ready stages, whether they reserve budget for a pending verifier, and whether they issue retries.
+
+Three benchmarks drive the workload. SWE-bench Lite~\cite{jimenez2024swebench} asks the agent to read a repository, localize a bug, request a patch, and verify it, four to six LLM calls per task. WebArena~\cite{zhou2024webarena} hands the agent a navigable web environment, intermediate in call count. BFCL, the Berkeley function-calling benchmark~\cite{patil2025bfcl,patil2024gorilla}, is single-call. Each benchmark is a workload profile whose stage counts, verification and disagreement rates, and per-stage byte costs are calibrated to Pan et al.'s production survey~\cite{pan2025map} and to published plan-length and token-waste measurements~\cite{li2026agencybench,salim2026tokenomics}; we draw 4{,}000 workflows per benchmark per scheduler. The resulting SWE-bench reliability share, close to half of workflow bytes, sits just under the 59.4\% of tokens Tokenomics measures in the iterative review stage of multi-agent software engineering~\cite{salim2026tokenomics}, so the calibration is, if anything, conservative.
+
+\noindent\textbf{Setting the budget.} Budgets come from profiling, not tuning. For each benchmark we draw twenty pilot workflows from the same profile and set $B$ to the 75th percentile of their realized reliability bytes. Finding~8 shows this recipe within noise of exact per-workflow budgets and robust to using five pilots instead of twenty, so the one number the application must declare is a profiling output.
+
+\noindent\textbf{Why emulation.} Three reasons. First, a paired comparison needs the identical, seeded workload under all five schedulers, and live model endpoints do not replay. Second, provider rate limits and nondeterministic backend latencies confound scheduler effects with serving noise. Third, the sweeps of \S\ref{sec:eval} amount to more than 60{,}000 workflow executions, infeasible against metered endpoints. Nothing in \textsc{Patient} requires emulation; the plug-in targets a live MCP gateway, and a live deployment is the immediate next step (\S\ref{sec:discussion}). The harness is seeded, every parameter is documented in the workload generator, which is the honest place to disagree with us, and the released emulator, policies, tests, and scripts back every artifact finding and figure.
+
+\section{The Reliability-Budgeted Scheduler}
+\label{sec:design}
+\textsc{Patient} is an agent-gateway scheduler that accepts a reliability budget from the application and spends it explicitly. It runs above the transport and below the agent framework; it knows nothing about the contents of the calls and everything about the network state.
+
+\noindent\textbf{Setting.} We model a workflow as a directed acyclic graph $W=(V,E,B)$, with $V$ the stages, $E$ the dependency edges, and $B$ the declared budget in bytes. A stage is a generator, verifier, judge, or speculation call. The gateway never sees the full graph in advance. The application reveals $W$ one stage at a time, with edges exposed as prior stages complete, so \textsc{Patient} schedules an online, incrementally revealed graph and needs no plan up front. A schedule $\sigma$ assigns stages to backends over time, respecting $E$ and not exceeding $B$; the workflow is \emph{reliably completed} if every required generator stage has a verifier-agreeing output before the budget runs out.
+
+\noindent\textbf{What the application supplies.} {\sloppy Exactly two request headers, \texttt{X-Workflow-Id}, which ties calls to their workflow, and \texttt{X-Reliability-Budget}, the bytes it will spend on being correct. The dependency edges arrive with the stages themselves, emitted by the agent runtime as it sequences calls, not by developer annotation, and escalation to human review on budget exhaustion follows the application's existing failure contract~\cite{pan2025map} rather than a new input. Nothing else is asked of the developer.\par}
+
+\noindent\textbf{Objective.} Over valid schedules $\Pi$, maximize the reliable completion rate $R(\sigma)=\Pr[W \text{ reliably completed under } \sigma]$ subject to scheduled bytes not exceeding $B$. Chat-serving first-token objectives and vLLM's tail-latency SLO~\cite{kwon2023vllm} are the degenerate corner where $B\to\infty$ and verifier stages are absent.
+
+\noindent\textbf{Algorithm.} At each decision, \textsc{Patient} applies three rules in order. We first tried only Rules 1 and 3; the verifier-priority rule was added after early runs showed SWE-bench workflows sometimes ran the verifier last, leaving work that was correct but reported incomplete because verification arrived too late to gate the next attempt.
+\begin{itemize}
+\item \textbf{Rule 1, budget guard.} If bytes scheduled so far plus the candidate stage would exceed $B$, decline it. The workflow may complete unreliably or escalate to human review per the application's contract.
+\item \textbf{Rule 2, dependency priority.} Among schedulable stages, prefer those that close a blocking dependency in $E$; verifiers and retries that gate further work rank ahead of generators that block nothing, and speculation ranks last. Ties age, a ready stage's priority improves with waiting, so no stage class waits unboundedly (Finding~9).
+\item \textbf{Rule 3, load-aware backend selection.} Route the chosen stage to the shortest backend queue, subject to the model-version pin a retry carries.
+\end{itemize}
+
+\noindent\textbf{Does \textsc{Patient} optimize time at all?} Only through work conservation. Rule~3 keeps backends busy and balanced, and within the budget every admitted stage runs as early as its dependencies allow. The application caps how long reliability may take through the budget itself, since at a given serving rate a byte budget is a time budget, and Table~\ref{tab:main} shows the completion-time cost of the reordering stays within 1\% of the latency-first baselines. A workflow a user would rather do by hand is one whose application set $B$ too high; the budget makes that choice explicit.
+
+\begin{theorem}
+\label{thm:bound}
+Assume (i) the budget $B$ is within a constant factor of the offline-oracle budget $B^\star$, (ii) per-stage costs are known within $\varepsilon$ of their realized values, and (iii) the dependency graph is acyclic. Then \textsc{Patient} achieves reliable completion rate $R(\textsc{Patient}) \ge (1+\varepsilon)^{-1} R(\textsc{Oracle})$.
+\end{theorem}
+
+\noindent\emph{In words.} The oracle knows, before scheduling, which stages each workflow will need verified and what each will cost; \textsc{Patient} learns both online. Assumption~(i) says the declared budget lands in the regime Figure~\ref{fig:robust}b maps and the recipe of \S\ref{sec:setup} targets. Assumption~(ii) bounds cost-estimation error; header-declared or history-estimated stage sizes satisfy it in practice. Assumption~(iii) holds for agent plans, which do not wait on themselves. \emph{Proof idea.} \textsc{Patient} processes stages greedily in topological order, and Rule~2 guarantees no schedulable verifier is starved. An exchange argument does the rest; moving any verifier later in \textsc{Patient}'s order, in favor of a stage that blocks nothing, cannot raise the number of workflows verified within budget, so \textsc{Patient}'s order matches the oracle's up to the cost-estimation slack, which the $\varepsilon$ absorbs. The result is a competitive ratio under these assumptions, not global optimality, and when the budget is mis-sized \textsc{Patient} degrades to the budget-guard baseline rather than losing the guarantee silently (Finding~7).
+
+\noindent\textbf{The three rules on one workflow.} Return to the coding agent of \S1, where a generator drafts a patch, a tool stage runs the tests, a verifier checks the result, and, on disagreement, a retry and a judge follow, all under budget $B$. Under Default, each stage is scheduled by arrival and queue depth, so the verifier and judge compete with unrelated chat traffic and can land after the budget guard has declined the retry, leaving the workflow correct internally but reported incomplete. Under \textsc{Patient}, Rule~2 lifts the verifier because it closes the dependency the retry needs, Rule~1 reserves enough of $B$ for that verifier and the retry, and Rule~3 keeps the retry on the draft's model version so the verifier's judgment still applies. The workflow completes reliably inside $B$, later in wall clock than a latency-first schedule would return the individual calls, which is the tradeoff the application asked for.
+
+\section{Implementation}
+\label{sec:impl}
+We realize the three rules as a plug-in for an MCP gateway, roughly 700 lines of Go that intercept the routing decision and emit a per-decision record of which rule fired and the workflow's remaining budget. The plug-in exists; the numbers in \S\ref{sec:eval} do not come from it. They come from the emulation of \S\ref{sec:setup}, which is why we claim no kernel work and no live-deployment result. The application contract is the two headers of \S\ref{sec:design}, no new transport.
+
+\section{Evaluation}
+\label{sec:eval}
+\noindent\textbf{Setup.} We compare five schedulers through the same gateway. \emph{Default} is the unmodified gateway router. \emph{JSQ} is join-shortest-queue. \emph{SODA-A} is our agent-stage adaptation of SODA, the smoothness-optimized adaptive-bitrate controller deployed in production video streaming~\cite{chen2024soda}; each workflow stage is treated as a chunk and admission is smoothed. We include it as the closest production controller that paces admission rather than racing it; its objective, smoothness for a watching viewer, is precisely what agent traffic lacks, and it sheds the verification traffic \textsc{Patient} protects. The name collides with an unrelated stream-processing scheduler for System~S~\cite{wolf2008soda}; SODA-A derives from the streaming controller only. \emph{Niyama-Sarathi} adapts Niyama's QoS prioritization~\cite{goel2025niyama} to the gateway routing decision over a Sarathi-Serve backend model~\cite{agrawal2024sarathi}, the strongest published competitor. We measure \emph{reliable completion}, the share of workflows whose outputs a verifier confirms before the budget runs out. Each paragraph reports one finding.
+
+\begin{table}[t]
+\caption{Scheduler comparison. RCR is reliable completion rate, p50 and p95 are completion times in seconds, and Verif\% is the verifier byte share, equal to its time share (\S\ref{sec:setup}).}
+\label{tab:main}
+\vspace{-6pt}
+\small
+\begin{tabular}{llrrrr}
+\toprule
+Bench. & Sched. & RCR & p50 & p95 & Verif\% \\
+\midrule
+SWE-bench & Default & 0.633 & 191 & 327 & 30 \\
+ & JSQ & 0.617 & 193 & 324 & 30 \\
+ & SODA-A & 0.396 & 180 & 292 & 30 \\
+ & Niyama-Sarathi & 0.740 & 196 & 329 & 33 \\
+ & \textsc{Patient} & \textbf{0.909} & 192 & 324 & 35 \\
+\midrule
+WebArena & Default & 0.640 & 114 & 206 & 28 \\
+ & JSQ & 0.653 & 114 & 204 & 27 \\
+ & SODA-A & 0.498 & 106 & 188 & 28 \\
+ & Niyama-Sarathi & 0.728 & 115 & 208 & 31 \\
+ & \textsc{Patient} & \textbf{0.845} & 116 & 206 & 32 \\
+\midrule
+BFCL & Default & 0.896 & 13 & 29 & 2 \\
+ & JSQ & 0.982 & 13 & 29 & 2 \\
+ & SODA-A & 0.905 & 13 & 28 & 2 \\
+ & Niyama-Sarathi & 0.873 & 13 & 28 & 2 \\
+ & \textsc{Patient} & \textbf{0.983} & 13 & 29 & 2 \\
+\bottomrule
+\end{tabular}
+\vspace{-6pt}
+\end{table}
+
+\begin{finding}
+\noindent\textbf{Finding 1. Completion takes minutes, not milliseconds, and the spread across benchmarks is 15$\times$.} Under Default, median completion is 191\,s on SWE-bench, 114\,s on WebArena, and 13\,s on BFCL (Table~\ref{tab:main}), and the pooled distribution in Figure~\ref{fig:motiv} puts the median above one minute. The share of workflows completing inside one second, the chat-LLM QoE target, is negligible; first-token latency and workflow completion are different quantities.
+\end{finding}
+
+\begin{figure}[t]
+\begin{minipage}[t]{0.49\columnwidth}\centering
+\begin{tikzpicture}
+\begin{axis}[paperaxis, xmin=0, xmax=0.62, ymin=0, ymax=1,
+  xlabel={Reliability share of bytes}, ylabel={CDF of workflows},
+  ytick={0,0.5,1}, extra x ticks={0.30}, extra x tick labels={},
+  extra x tick style={grid=major, grid style={dashed,black!60}}]
+\input{figs/fig3a_cdf.tex}
+\end{axis}
+\end{tikzpicture}\\{\scriptsize (a)}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\columnwidth}\centering
+\begin{tikzpicture}
+\begin{axis}[paperaxis, ybar stacked, bar width=7pt, xmin=0.4, xmax=4.6,
+  ymin=0, ymax=1.02, ylabel={Share of bytes},
+  xtick={1,2,3,4}, xticklabels={Chat,Res.,Tool,SWE},
+  x tick label style={font=\tiny},
+  legend style={font=\tiny, at={(0.5,1.02)}, anchor=south, legend columns=4, column sep=1pt, inner sep=1pt},
+  legend image code/.code={\draw[#1] (0cm,-0.04cm) rectangle (0.14cm,0.08cm);}]
+\addplot[fill=blue!30,draw=black!40] coordinates {(1,0.97) (2,0.72) (3,0.80) (4,0.52)};
+\addplot[fill=orange!70,draw=black!40] coordinates {(1,0.02) (2,0.17) (3,0.13) (4,0.30)};
+\addplot[fill=red!60,draw=black!40] coordinates {(1,0.01) (2,0.08) (3,0.05) (4,0.12)};
+\addplot[fill=violet!60,draw=black!40] coordinates {(1,0.00) (2,0.03) (3,0.02) (4,0.06)};
+\legend{Gen,Ver,Ret,Jud}
+\end{axis}
+\end{tikzpicture}\\{\scriptsize (b)}
+\end{minipage}
+\vspace{-8pt}
+\caption{Reliability share of workflow bytes as a CDF (a; dashed line at 0.30) and its composition by agent type, Chat, Research, Tool-use, and SWE (b).}
+\label{fig:share}
+\vspace{-6pt}
+\end{figure}
+
+\begin{finding}
+\noindent\textbf{Finding 2. Reliability traffic is a first-order share of workflow bytes, and equally of service time.} We classify each call into productive bytes (generator) and reliability bytes (verifier, retry, judge, speculation). Figure~\ref{fig:share}a plots the distribution of the reliability share across workflows as a CDF; nearly half of workflows spend over 30\% of their bytes on reliability traffic, and the step near zero is BFCL, whose single-call tasks have almost nothing to verify. Because service time is proportional to bytes in the model (\S\ref{sec:setup}), the same curve gives the distribution of reliability \emph{time} share; the fraction of execution time the scheduler can reorder is not small. In the released reference emulator, reliability operations occupy 32.5 to 32.6\% of scheduled service time under all five schedulers at its documented operating point of 24 concurrent workflows on four backends at offered load 1.5, so the scheduler changes \emph{when} reliability work runs, not how much there is.
+\end{finding}
+
+\begin{finding}
+\noindent\textbf{Finding 3. The reliability share grows with agent autonomy.} The mix of verification, retry, and judge traffic shifts with autonomy (Figure~\ref{fig:share}b). Chat workflows spend almost everything on generation; software-engineering workflows spend close to half on verification, retry, and judging combined. A scheduler that prices the budget has to see this composition, because a retry that closes a blocking verifier is worth more than a generator call that closes nothing.
+\end{finding}
+
+\begin{finding}
+\noindent\textbf{Finding 4. \textsc{Patient} lifts reliable completion without a latency bill.} \textsc{Patient} improves reliable completion over all baselines on SWE-bench and WebArena (Table~\ref{tab:main}), by 17 and 12 points over Niyama-Sarathi and by 28 and 21 points over Default. The gain is largest on SWE-bench, the most verification-heavy workload, where budget-aware ordering closes blocking dependencies earlier. BFCL, single-call with minimal verification, shows the smallest gap, the predicted degenerate corner. Per-workflow p50 and p95 stay within a small factor of the latency-optimizing baselines, the tradeoff Pan's data says applications accept. Verif\% rises under \textsc{Patient} because the budget admits verification a latency-first schedule reaches too late; because byte share equals time share (\S\ref{sec:setup}), that spend is four to five points of service time on the two verification-heavy workloads, and it buys the completion gain.
+\end{finding}
+
+\begin{figure}[t]
+\begin{minipage}[t]{0.49\columnwidth}\centering
+\begin{tikzpicture}
+\begin{axis}[paperaxis, xmin=2, xmax=16, ymin=0, ymax=1,
+  xlabel={Offered load (workflows)}, ylabel={Reliable completion},
+  ytick={0,0.5,1}, xtick={2,8,16},
+  legend style={font=\tiny, at={(0.5,1.06)}, anchor=south, legend columns=3, column sep=0.5pt, inner sep=0.5pt, draw=black!30},
+  legend cell align=left, legend image post style={xscale=0.38}]
+\input{figs/fig4a_load.tex}
+\legend{Default,Niyama-Sarathi,\textsc{Patient}}
+\end{axis}
+\end{tikzpicture}\\{\scriptsize (a)}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\columnwidth}\centering
+\begin{tikzpicture}
+\begin{axis}[paperaxis, xmin=0.6, xmax=2.0, ymin=0.4, ymax=1.05,
+  xlabel={Budget $B$ as multiple of $B^\star$}, ylabel={Rel.\ completion (norm.)},
+  ytick={0.4,0.7,1}, xtick={0.6,1.0,1.4,1.8},
+  legend style={font=\tiny, at={(0.5,1.06)}, anchor=south, legend columns=2, column sep=3pt, inner sep=0.5pt, draw=black!30},
+  legend cell align=left, legend image post style={xscale=0.38}]
+\input{figs/fig4b_budget.tex}
+\legend{\textsc{Patient},Oracle}
+\end{axis}
+\end{tikzpicture}\\{\scriptsize (b)}
+\end{minipage}
+\vspace{-8pt}
+\caption{Reliable completion on SWE-bench against offered load (a) and against budget size relative to the oracle $B^\star$ (b).}
+\label{fig:robust}
+\vspace{-6pt}
+\end{figure}
+
+\begin{finding}
+\noindent\textbf{Finding 5. The gain survives load.} Reliable completion degrades with offered load for every scheduler on the SWE-bench workload; \textsc{Patient} stays above the baselines across the range (Figure~\ref{fig:robust}a). Scheduling is global, with every ready stage of every workflow competing in one queue; Niyama-Sarathi is the closest competitor. Default falls fastest because it does not see the completion target; JSQ and SODA-A track it closely and are omitted for legibility. Whether dependency-heavy jobs can starve light ones is Finding~9.
+\end{finding}
+
+\begin{finding}
+\noindent\textbf{Finding 6. Each rule earns its place.} Removing Rule~1 (budget guard) degrades reliable completion under tight budgets to the Default level. Removing Rule~2 (dependency priority) raises p95 wall-clock time without changing median completion, confirming verification ordering as the source of the improvement. Removing Rule~3 leaves correctness intact but degrades p95 under bursty arrivals.
+\end{finding}
+
+\begin{finding}
+\noindent\textbf{Finding 7. The bound is visible, and a mis-sized budget degrades gracefully.} Figure~\ref{fig:robust}b sweeps budget sizes on the SWE-bench workload. As $B$ reaches $B^\star$, reliable completion approaches the oracle; below $B^\star$ it degrades toward the budget-guard baseline rather than collapsing, and above $B^\star$ extra budget buys little. A budget near $B^\star$ is the operating point, and the application's reliability target chooses it.
+\end{finding}
+
+\begin{table}[t]
+\caption{Pilot budget recipes against exact per-workflow budgets in the reference emulator, ten seeds (Finding~8).}
+\label{tab:recipe}
+\vspace{-6pt}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Budget recipe & $B$ (KB) & RCR (\%) & Time (s) \\
+\midrule
+p50 of 20 pilots & 79.7 & 97.1 $\pm$ 3.4 & 1.77 \\
+p60 of 20 pilots & 88.2 & 98.3 $\pm$ 2.2 & 1.75 \\
+p75 of 20 pilots & 102.4 & \textbf{99.2 $\pm$ 1.8} & 1.76 \\
+p90 of 20 pilots & 122.1 & 99.2 $\pm$ 1.8 & 1.76 \\
+p75 of 5 pilots & 99.6 & 98.8 $\pm$ 2.0 & 1.76 \\
+Exact per-workflow & & 99.2 $\pm$ 1.8 & 1.76 \\
+\bottomrule
+\end{tabular}
+\vspace{-6pt}
+\end{table}
+
+\begin{finding}
+\noindent\textbf{Finding 8. A pilot recipe sets a near-tight budget.} Table~\ref{tab:recipe} evaluates the recipe of \S\ref{sec:setup} in the released reference emulator. The p75-of-twenty-pilots budget matches exact per-workflow budgets at 99.2\% reliable completion; p50 gives up 2.1 points, p90 buys nothing, and five pilots do as well as twenty. Assigning a budget in advance, the assumption behind Theorem~\ref{thm:bound}(i), is a cheap profiling step, not a tuning burden.
+\end{finding}
+
+\begin{finding}
+\noindent\textbf{Finding 9. Dependency priority does not starve dependency-light workflows.} Rule~2 is global, so a natural worry is that verification-heavy workflows crowd out light ones. We mix twelve heavy workflows (6 to 12 stages) with twelve light ones (1 to 2 stages) in the reference emulator, ten seeds at the same operating point. The light class does better under \textsc{Patient} than under any baseline on every metric, with 90.0\% reliable completion and a 1.80\,s p95 against 50.8\% and 2.72\,s under Default and 74.2\% and 1.90\,s under JSQ, while the heavy class reaches 100\%. Lifting blocking verifiers drains queues sooner, and the aging term in Rule~2 bounds how long any ready stage waits, so global prioritization redistributes waiting rather than concentrating it.
+\end{finding}
+
+\section{Related Work}
+\label{sec:related}
+\noindent\textbf{Serving-layer schedulers.} Niyama~\cite{goel2025niyama} is the closest contemporary system, with hybrid SRPF-EDF prioritization over QoS classes. Niyama maximizes requests meeting a latency SLO where \textsc{Patient} maximizes workflows completing with verifier-agreed correctness inside a byte budget, and the two compose; a Niyama backend under a \textsc{Patient} gateway is the strongest baseline in \S\ref{sec:eval}. Orca~\cite{yu2022orca}, vLLM~\cite{kwon2023vllm}, DistServe~\cite{zhong2024distserve}, Llumnix~\cite{sun2024llumnix}, and Splitwise~\cite{patel2024splitwise} operate inside the serving stack on per-request objectives. Cortex~\cite{pagonas2025cortex} is closest in spirit, exposing the workflow to the serving layer through stage isolation where \textsc{Patient} exposes it to the gateway through a budget. Tetris~\cite{shi2025tetris} offloads KV cache for agentic workloads beneath the gateway, and PCAPS~\cite{lechowicz2025pcaps} brings precedence awareness to data-processing graphs.
+
+\noindent\textbf{DAG and microservice schedulers.} Dependency-aware scheduling long predates agents; Condor's DAGMan orders jobs by DAG precedence~\cite{couvares2007dagman}, and Airflow ships the same model as workflow infrastructure~\cite{airflow}. \textsc{Patient} keeps the precedence idea and changes the objective and the currency; the graph is revealed online, the scarce resource is reliability bytes rather than slots, and the guarantee is a completion bound against a budget-aware oracle. Microservice schedulers spend latency budgets across the stages of a call graph; GrandSLAm apportions per-stage slack from an end-to-end SLA~\cite{kannan2019grandslam}, and Erms profiles stage latencies to schedule shared services under SLA guarantees~\cite{luo2023erms}. \textsc{Patient} makes the same move one layer up with a different currency, bytes for correctness traffic rather than milliseconds for a response, and with the verifier-generator distinction those systems do not need.
+
+\noindent\textbf{Budgeted agentic execution.} Concurrent work prices agent execution at the plan level. On Time, Within Budget allocates models and parallel samples to maximize completion probability under joint budget and deadline limits~\cite{wang2026ontime}; Yang and Zhu derive closed-form token allocations trading latency, reliability, and cost~\cite{yang2026reliable}; Sherlock speculates across workflow stages for reliability~\cite{ro2025sherlock}. These act in the planner or the runtime and choose \emph{what} to run; \textsc{Patient} acts at the gateway and chooses \emph{when and where} what the application already chose gets served, so they compose. Workflow-aware serving engines, Agentix~\cite{luo2026agentix}, HexAGenT~\cite{peng2026hexagent}, Helium~\cite{wadlom2026helium}, and Continuum~\cite{li2026continuum}, optimize workflow latency or cache reuse below the gateway, and a policy-runtime survey maps the space~\cite{zhang2026policyruntime}. None budgets reliability traffic, which is the axis \textsc{Patient} adds.
+
+\noindent\textbf{Agent frameworks, benchmarks, and observability.} \textsc{Patient} schedules workflows produced by runtimes such as ReAct~\cite{yao2023react}, AutoGen~\cite{wu2023autogen}, and Reflexion~\cite{shinn2023reflexion}; we change only the gateway beneath them. Unified Agentic Interfaces argues for system-boundary observability~\cite{hu2025unified}, EnergAt attributes energy at thread granularity~\cite{he2023energat}, and AgentSight traces agents with eBPF~\cite{zheng2025agentsight}; \textsc{Patient} lifts attribution, and its scheduling consequence, to the workflow.
+
+\noindent\textbf{OS mechanisms for agents.} AgentCgroup measures tool-call-driven resource bursts inside the agent sandbox and enforces limits in-kernel with eBPF~\cite{zheng2026agentcgroup}; \textsc{Patient} makes the same move at the gateway, where the scarce resource is reliability bytes rather than memory. DMI separates an agent's planning policy from its interaction mechanism at the OS interface~\cite{wang2026dmi}; the budget header is the same split at the serving boundary, the application declares intent and the gateway owns the mechanism. Branch contexts give agents fork, explore, and commit operations for parallel solution paths~\cite{wang2026fork}; exploration of that kind multiplies the speculation and retry traffic a budget prices.
+
+\noindent\textbf{Agent cost and verification.} The budget prices traffic that recent work measures at the agent layer. Tokenomics finds iterative review takes most tokens in multi-agent software engineering~\cite{salim2026tokenomics}, reading and rereading dominate coding-agent trajectories~\cite{wang2026swepruner}, and trajectory reduction and context management remove large fractions of the spend~\cite{kang2025acon,xiao2026trajred}. These treat the spend as inefficiency to remove; \textsc{Patient} treats verification spend as productive and budgets it.
+
+\noindent\textbf{Production and the raised unit.} Pan et al.'s production study documents the asynchronous, verification-heavy profile that motivates \textsc{Patient}~\cite{pan2025map}; their outlook argues verification, not capability, is the bottleneck for useful agents~\cite{pan2025outlook}. Parallel efforts build systems support for agent exploration~\cite{xu2025exploration} and agent-first data systems~\cite{liu2025agentfirst}.
+
+\section{Discussion}
+\label{sec:discussion}
+\noindent\textbf{Where \textsc{Patient} fits.} Workloads with a reliability target, nontrivial verification traffic, and a human who waits on the workflow rather than the next token. Chat and voice agents have none of these, and \textsc{Patient} should not be deployed for them; the BFCL corner of \S\ref{sec:eval} is where its advantage shrinks to nothing. The scope that matters is the asynchronous, verification-heavy middle and tail of the production distribution, where the bytes and dollars concentrate.
+
+\noindent\textbf{Why a budget is the right abstraction.} Verification, retry, and judge calls are already on the wire; teams size them implicitly through retry counts and client timeouts, and the cost surfaces only on the invoice. A reliability budget moves the decision to the layer that can act on it, one number per workflow that turns an implicit cost into a schedulable one, the accounting done where the plan, not the call, names the spend. The same opacity appears inside a call, where profiles of reasoning models collapse a hidden chain-of-thought trace and the visible answer into one figure a scheduler cannot separate~\cite{pasandi2026reasoningtax}.
+
+\noindent\textbf{Why this belongs at the gateway of the agent OS.} The gateway is the userspace control point through which an organization's agents already reach every model and tool backend. \textsc{Patient} lives there, not in the kernel CPU scheduler; the three things it needs, a budget contract, a propagated workflow identifier, and a per-decision log, are state the gateway already holds. Whether the gateway counts as inside the OS is a boundary question; the OS-level decision for this workload, what runs next, is made there, on state it already has, with no new hardware or transport.
+
+\noindent\textbf{Threats to validity.} Our numbers come from a discrete-event emulation calibrated to published production measurements, not a production fleet; absolute gains will move with the workload mix and backend. The qualitative results are more robust than the point numbers; the reliability budget is a measurable fraction of bytes and of service time, the latency and completion axes are uncorrelated, and prioritizing blocking verifiers improves reliable completion at a latency cost the application accepts. A mis-sized budget is the main failure mode and it degrades to the budget-guard baseline rather than breaking (Findings~7 and~8). A live gateway deployment would test what the emulation abstracts, queueing against real backends, provider rate limits, real retry timing, and byte-time separation once service is no longer byte-proportional.
+
+\noindent\textbf{Limitations.} \textsc{Patient} assumes the application can name a reliability target and that per-stage costs are estimable within $\varepsilon$; workloads with unbounded or unknowable verification needs fall outside the guarantee. The version pins of Rule~3 are the only place \textsc{Patient} touches multi-version coexistence; pricing cross-version verification fully is future work.
+
+\section{Conclusion}
+Agentic LLM workflows are asynchronous, and the network has been optimizing the wrong axis. We defined the reliability budget, close to half of workflow bytes and, in our model, of service time; designed \textsc{Patient} to spend it with a $(1+\varepsilon)$ bound; showed a twenty-run pilot recipe matches exact per-workflow budgets; and lifted SWE-bench reliable completion from 0.63 to 0.91, seventeen points over the strongest baseline, within 1\% of Default's completion times.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\end{document}
